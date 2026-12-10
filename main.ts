@@ -1,81 +1,60 @@
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const botDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
+const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const POST_URL = /^https:\/\/x\.com\/[A-Za-z0-9_]+\/status\/[0-9]+$/;
 
 function fail(message: string): never {
   console.error(`error: ${message}`);
   process.exit(1);
 }
 
-const sourcePath = join(botDir, "POSTS.json");
-let raw: Buffer;
-try {
-  raw = readFileSync(sourcePath);
-} catch {
-  fail(`cannot read ${sourcePath}`);
-}
+function main(): void {
+  const inputPath = join(BOT_DIR, 'POSTS.json');
 
-let parsed: unknown;
-try {
-  parsed = JSON.parse(raw.toString("utf8"));
-} catch {
-  fail("POSTS.json is not valid JSON");
-}
-
-if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-  fail('POSTS.json must be a JSON object with a "posts" field');
-}
-
-const posts = (parsed as Record<string, unknown>).posts;
-if (!Array.isArray(posts)) {
-  fail('"posts" must be an array');
-}
-if (posts.length < 1 || posts.length > 4) {
-  fail(`"posts" must contain 1 to 4 entries, got ${posts.length}`);
-}
-
-const urlPattern = /^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\/([0-9]+)$/;
-const seen = new Set<string>();
-for (let i = 0; i < posts.length; i++) {
-  const entry = posts[i];
-  if (typeof entry !== "string") {
-    fail(`post ${i + 1} is not a string: ${JSON.stringify(entry)}`);
+  let raw: Buffer;
+  try {
+    raw = readFileSync(inputPath);
+  } catch {
+    fail(`could not read ${inputPath} — make sure POSTS.json exists in MAKEFUN_BOT_DIR`);
   }
-  const match = urlPattern.exec(entry);
-  if (!match) {
-    fail(
-      `post ${i + 1} is not a valid X post URL (expected https://x.com/<handle>/status/<digits>): ${JSON.stringify(entry)}`,
-    );
+
+  let data: unknown;
+  try {
+    data = JSON.parse(raw.toString('utf8'));
+  } catch {
+    fail(`${inputPath} is not valid JSON`);
   }
-  const handle = match[1];
-  const statusId = match[2];
-  if (handle.length === 0) {
-    fail(`post ${i + 1} has an empty handle: ${entry}`);
+
+  if (typeof data !== 'object' || data === null || !('posts' in data)) {
+    fail(`${inputPath} must be a JSON object with a "posts" field`);
   }
-  if (handle.length > 15) {
-    fail(`post ${i + 1} has a handle longer than 15 characters: ${entry}`);
+
+  const posts = (data as { posts: unknown }).posts;
+  if (!Array.isArray(posts)) {
+    fail(`"posts" in ${inputPath} must be an array`);
   }
-  if (statusId.length < 10 || statusId.length > 20) {
-    fail(
-      `post ${i + 1} has a status id of implausible length (${statusId.length} digits, expected 10-20): ${entry}`,
-    );
+  if (posts.length < 1 || posts.length > 4) {
+    fail(`"posts" must contain between 1 and 4 entries (found ${posts.length})`);
   }
-  if (seen.has(entry)) {
-    fail(`duplicate post URL: ${entry}`);
+  if (posts.some((p) => typeof p !== 'string' || !POST_URL.test(p))) {
+    fail('every entry in "posts" must be a URL of the form https://x.com/<handle>/status/<digits>');
   }
-  seen.add(entry);
-  console.log(`accepted [${i + 1}/${posts.length}]: ${entry}`);
+  if (new Set(posts).size !== posts.length) {
+    fail('"posts" must not contain duplicate URLs — each quoted post may only appear once');
+  }
+
+  mkdirSync(OUTPUT_DIR, { recursive: true });
+  const outputPath = join(OUTPUT_DIR, 'POSTS.json');
+  writeFileSync(outputPath, raw);
+
+  const copied = readFileSync(outputPath);
+  if (!copied.equals(raw)) {
+    fail(`verification failed: ${outputPath} does not match ${inputPath} byte-for-byte`);
+  }
+
+  console.log(`ok: validated ${posts.length} post(s) and copied POSTS.json to ${outputPath}`);
 }
 
-mkdirSync(outDir, { recursive: true });
-const destPath = join(outDir, "POSTS.json");
-writeFileSync(destPath, raw);
-
-const copied = readFileSync(destPath);
-if (!copied.equals(raw)) {
-  fail("copied POSTS.json does not match the source byte-for-byte");
-}
-
-console.log(`copied ${posts.length} post URL(s) to ${destPath}`);
+main();
